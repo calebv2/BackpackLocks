@@ -16,7 +16,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-[assembly: MelonInfo(typeof(BackpackLocks.BackpackLocksMod), "Backpack Locks", "1.1.7", "Caleb")]
+[assembly: MelonInfo(typeof(BackpackLocks.BackpackLocksMod), "Backpack Locks", "1.1.16", "Caleb")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace BackpackLocks

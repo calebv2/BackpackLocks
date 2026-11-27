@@ -72,6 +72,8 @@ namespace BackpackLocks
             var renderer = icon.GetComponent<MeshRenderer>();
             SetTint(renderer, 0, new Color(0.10f, 0.79f, 0.89f));
             SetTint(renderer, 1, new Color(0.66f, 1f, 1f));
+            if (icon.GetComponent<MeshFilter>().sharedMesh.subMeshCount == 3)
+                SetTint(renderer, 2, new Color(0.79f, 0.98f, 1f));
         }
 
         private static void ClearIcon(QuickAccessMenuBubble bubble)
@@ -91,9 +93,10 @@ namespace BackpackLocks
             Object.DontDestroyOnLoad(templates);
             var icon = new GameObject(IconName);
             icon.transform.SetParent(templates.transform, false);
-            icon.AddComponent<MeshFilter>().sharedMesh = BuildIcon();
+            Mesh mesh = QuestSummonIcon.Load() ?? BuildIcon();
+            icon.AddComponent<MeshFilter>().sharedMesh = mesh;
             var renderer = icon.AddComponent<MeshRenderer>();
-            renderer.sharedMaterials = new[] { material, material };
+            renderer.sharedMaterials = Enumerable.Repeat(material, mesh.subMeshCount).ToArray();
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = false;
             return icon;

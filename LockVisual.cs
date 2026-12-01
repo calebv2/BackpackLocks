@@ -13,7 +13,16 @@ namespace BackpackLocks
     {
         private const string Padlock = "network prefabs/environment/housing/Padlock Standard";
         private const float RimGap = 0.035f;
+        private const float HeldRowLift = 0.0254f;
         private const float GripClearance = 0.12f;
+        private const float OtherBagLift = 0.127f;
+        private const int MiddleFinger = 2;
+        private const int RingFinger = 3;
+        private const float GrabReachSquared = 0.025f * 0.025f;
+        private static readonly AccessTools.FieldRef<PickupDock, ScaleAnimator> DockScaleAnimator =
+            AccessTools.FieldRefAccess<PickupDock, ScaleAnimator>("scaleAnimator");
+        private static readonly AccessTools.FieldRef<ScaleAnimator, Vector3> AnimatorStartScale =
+            AccessTools.FieldRefAccess<ScaleAnimator, Vector3>("startScale");
         private static MeshFilter[] template;
         private static bool lookedUpTemplate;
         private static readonly HashSet<LockVisual> NearbyLocks = new HashSet<LockVisual>();
@@ -23,7 +32,12 @@ namespace BackpackLocks
         private readonly BagLock state;
         private Transform display;
         private Transform geometry;
-        private Bounds bodyBounds;
+        private Transform heldLayout;
+        private Vector3 heldRowEdge;
+        private Quaternion heldRowRotation;
+        private Transform lockBody;
+        private Bounds bodyGrabBounds;
+        private Bounds shackleGrabBounds;
         private Renderer[] renderers;
         private Transform shackle;
         private Quaternion closedRotation;
@@ -32,8 +46,8 @@ namespace BackpackLocks
         private float shackleAngle;
         private float animationStartAngle;
         private float animationStart;
-        private Bounds closedGrip;
-        private Bounds openGrip;
+        private Bounds closedLockBounds;
+        private Bounds openLockBounds;
         private Controller feedbackHand;
         private bool expectedLock;
         private float feedbackDeadline;
@@ -60,6 +74,7 @@ namespace BackpackLocks
             }
 
             if (display == null && !Build()) return;
+            if (heldLayout != null) UpdateHeldLayoutPose();
             display.gameObject.SetActive(true);
 
             if (lastLocked != state.Locked)
@@ -101,21 +116,21 @@ namespace BackpackLocks
         {
             if (!hand.IsLocal) return false;
             if (GrabbingLock.Contains(hand)) return true;
-            if (hand.IsInteracting || hand.IsToggleHolding || hand.InteractionPoint == null) return false;
-            PlayerController player = hand.Controller?.PlayerController;
+            if (hand.IsInteracting || hand.IsToggleHolding) return false;
+            Controller controller = hand.Controller;
+            PlayerController player = controller?.PlayerController;
             if (player == null) return false;
+            if (!TryGetHandContact(controller, out Vector3 palm, out Vector3 fingers)) return false;
+            Vector3 grasp = (palm + fingers) * 0.5f;
 
             LockVisual closest = null;
-            float nearestDistance = float.PositiveInfinity;
-            Vector3 palm = hand.InteractionPoint.position;
+            float nearestDistance = GrabReachSquared;
             foreach (LockVisual candidate in NearbyLocks)
             {
                 if (candidate.display == null || !candidate.display.gameObject.activeInHierarchy || !candidate.CanToggle(player)) continue;
-                Transform target = candidate.display;
-                Bounds bounds = candidate.state.Locked ? candidate.closedGrip : candidate.openGrip;
-                Vector3 closestPoint = target.TransformPoint(bounds.ClosestPoint(target.InverseTransformPoint(palm)));
-                if ((closestPoint - palm).sqrMagnitude > 0.018f * 0.018f) continue;
-                float distance = (target.TransformPoint(bounds.center) - palm).sqrMagnitude;
+                float bodyDistance = GrabDistanceSquared(candidate.lockBody, candidate.bodyGrabBounds, palm, grasp, fingers);
+                float shackleDistance = GrabDistanceSquared(candidate.shackle, candidate.shackleGrabBounds, palm, grasp, fingers);
+                float distance = Mathf.Min(bodyDistance, shackleDistance);
                 if (distance > nearestDistance) continue;
                 closest = candidate;
                 nearestDistance = distance;
@@ -124,8 +139,39 @@ namespace BackpackLocks
             if (closest == null) return false;
             GrabbingLock.RemoveWhere(previous => previous == null);
             GrabbingLock.Add(hand);
-            closest.RequestGrabToggle(hand.Controller, player);
+            closest.RequestGrabToggle(controller, player);
             return true;
+        }
+
+        private static float GrabDistanceSquared(Transform part, Bounds bounds, Vector3 palm, Vector3 grasp, Vector3 fingers) =>
+            Mathf.Min(DistanceToPartSquared(part, bounds, palm), Mathf.Min(
+                DistanceToPartSquared(part, bounds, grasp), DistanceToPartSquared(part, bounds, fingers)));
+
+        private static float DistanceToPartSquared(Transform part, Bounds bounds, Vector3 point)
+        {
+            Vector3 closest = bounds.ClosestPoint(part.InverseTransformPoint(point));
+            return (part.TransformPoint(closest) - point).sqrMagnitude;
+        }
+
+        private static bool TryGetHandContact(Controller controller, out Vector3 palm, out Vector3 fingers)
+        {
+            Transform wrist = controller.Hand?.MasterHand?.IKHandRoot;
+            if (wrist != null && wrist.childCount > RingFinger)
+            {
+                // These are the middle and ring knuckles in the game's MasterHand rig.
+                Transform middle = wrist.GetChild(MiddleFinger);
+                Transform ring = wrist.GetChild(RingFinger);
+                Vector3 knuckles = (middle.position + ring.position) * 0.5f;
+                palm = Vector3.Lerp(knuckles, wrist.position, 0.25f);
+                fingers = middle.childCount > 0 && ring.childCount > 0
+                    ? (middle.GetChild(0).position + ring.GetChild(0).position) * 0.5f : knuckles;
+                return true;
+            }
+
+            Transform grip = controller.GripPoint;
+            palm = grip != null ? grip.position : Vector3.zero;
+            fingers = palm;
+            return grip != null;
         }
 
         private void RequestGrabToggle(Controller hand, PlayerController player)
@@ -167,6 +213,15 @@ namespace BackpackLocks
             });
         }
 
+        internal static bool IsGrabPressed(Interactor hand)
+        {
+            Controller controller = hand.Controller;
+            var input = controller?.PlayerInput?.RawInput;
+            return input != null && (input.Grab || input.HardGrab ||
+                controller.ActionsManager[ControllerActionType.Interact] ||
+                controller.ActionsManager[ControllerActionType.HardInteract]);
+        }
+
         private bool Build()
         {
             if (!lookedUpTemplate)
@@ -176,7 +231,7 @@ namespace BackpackLocks
                 if (prefab == null) prefab = PrefabManager.GetPrefab("padlock standard")?.gameObject;
                 Transform mesh = prefab != null ? prefab.transform.Find("Mesh/LOD0") : null;
                 template = mesh != null ? mesh.GetComponentsInChildren<MeshFilter>(true) : Array.Empty<MeshFilter>();
-                if (!template.Any(part => part.name == "padlock_standard_clip") ||
+                if (!template.Any(part => part.name == "padlock_standard_clip" && part.sharedMesh != null) ||
                     !template.Any(part => part.name == "padlock_standard_body" && part.sharedMesh != null))
                 {
                     template = Array.Empty<MeshFilter>();
@@ -189,7 +244,6 @@ namespace BackpackLocks
             // and network entity are unrelated to the backpack control.
             Transform storage = bag.transform.Find("Storage") ?? bag.transform;
             Transform layout = storage.Find("Held Scaler") ?? storage;
-            Quaternion slotRotation = GetTopRowPose(layout, out Vector3 rowEdge);
             display = new GameObject("Backpack padlock").transform;
             display.SetParent(storage, false);
             display.gameObject.SetActive(false);
@@ -208,34 +262,69 @@ namespace BackpackLocks
                 instance.transform.localPosition = part.transform.localPosition;
                 instance.transform.localRotation = part.transform.localRotation;
                 instance.transform.localScale = part.transform.localScale;
-                instance.AddComponent<MeshFilter>().sharedMesh = part.sharedMesh;
+                var mesh = instance.AddComponent<MeshFilter>();
+                mesh.sharedMesh = part.sharedMesh;
                 var renderer = instance.AddComponent<MeshRenderer>();
                 renderer.sharedMaterials = part.GetComponent<MeshRenderer>().sharedMaterials;
                 renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 renderers[i] = renderer;
-                if (part.name == "padlock_standard_body") bodyBounds = part.sharedMesh.bounds;
+                if (part.name == "padlock_standard_body")
+                {
+                    lockBody = instance.transform;
+                    bodyGrabBounds = mesh.sharedMesh.bounds;
+                }
                 if (part.name == "padlock_standard_clip")
                 {
                     shackle = instance.transform;
+                    shackleGrabBounds = mesh.sharedMesh.bounds;
                     closedRotation = shackle.localRotation;
                 }
             }
 
-            geometry.localPosition = -(geometry.localRotation * bodyBounds.center) * scale;
-            closedGrip = GetLockBounds();
+            geometry.localPosition = -(geometry.localRotation * bodyGrabBounds.center) * scale;
+            closedLockBounds = GetLockBounds();
             shackle.localRotation = closedRotation * Quaternion.Euler(0f, 0f, 89f);
-            openGrip = GetLockBounds();
+            openLockBounds = GetLockBounds();
             shackle.localRotation = closedRotation;
             if (TryPlaceHandleLock()) return true;
 
-            float clearance = RimGap - Mathf.Min(closedGrip.min.y, openGrip.min.y);
-            Vector3 anchor = rowEdge + slotRotation * Vector3.up * clearance;
-            // Keep the lock in the top row's plane, using the same front face as
-            // the bubbles. The layout's scale animates when the inventory opens.
+            Quaternion slotRotation = GetTopRowPose(layout, out Vector3 rowEdge);
+            bool followsHeldScale = UsesHeldRowPlacement();
+            if (followsHeldScale && layout != storage)
+            {
+                heldLayout = layout;
+                heldRowEdge = rowEdge;
+                heldRowRotation = slotRotation;
+                return true;
+            }
+
             Quaternion layoutRotation = layout == storage ? Quaternion.identity : layout.localRotation;
-            display.localPosition = (layout == storage ? Vector3.zero : layout.localPosition) + layoutRotation * anchor;
-            display.localRotation = layoutRotation * slotRotation;
+            Quaternion rotation = layoutRotation * slotRotation;
+            Vector3 edge = (layout == storage ? Vector3.zero : layout.localPosition) + layoutRotation * rowEdge;
+            display.localPosition = edge + RowClearance(rotation, followsHeldScale);
+            if (!followsHeldScale) display.localPosition += storage.InverseTransformVector(bag.transform.up * OtherBagLift);
+            display.localRotation = rotation;
             return true;
+        }
+
+        private bool UsesHeldRowPlacement() => BagLock.IsSatchel(bag) ||
+            bag.Item?.name == "Bag" || bag.Item?.name == "Hoarder Bag";
+
+        private Vector3 RowClearance(Quaternion rotation, bool followsHeldScale)
+        {
+            Vector3 up = rotation * Vector3.up;
+            float clearance = RimGap - Mathf.Min(closedLockBounds.min.y, openLockBounds.min.y);
+            if (followsHeldScale) clearance += HeldRowLift / display.parent.TransformVector(up).magnitude;
+            return up * clearance;
+        }
+
+        private void UpdateHeldLayoutPose()
+        {
+            // Read the game's animated scaler without scaling the padlock or its grab bounds.
+            Vector3 edge = heldLayout.localPosition + heldLayout.localRotation * Vector3.Scale(heldRowEdge, heldLayout.localScale);
+            Quaternion rotation = heldLayout.localRotation * heldRowRotation;
+            display.localPosition = edge + RowClearance(rotation, true);
+            display.localRotation = rotation;
         }
 
         private bool TryPlaceHandleLock()
@@ -275,11 +364,11 @@ namespace BackpackLocks
             // while the bag body swings. Keep its face on the inventory side.
             Quaternion tilt = Quaternion.Euler(22f, ore ? 0f : 180f, 0f);
             Vector3 up = Quaternion.Inverse(tilt) * Vector3.up;
-            float bottom = Mathf.Min(LowestPoint(closedGrip, up), LowestPoint(openGrip, up));
+            float bottom = Mathf.Min(LowestPoint(closedLockBounds, up), LowestPoint(openLockBounds, up));
             Vector3 anchor = handleBounds.center;
             anchor.y = handleBounds.max.y + GripClearance - bottom;
             display.SetParent(root, false);
-            display.localPosition = anchor;
+            display.localPosition = anchor + root.InverseTransformVector(root.up * OtherBagLift);
             display.localRotation = tilt;
             return true;
         }
@@ -318,15 +407,15 @@ namespace BackpackLocks
         {
             var slots = layout.GetComponentsInChildren<PickupDock>(true)
                 .Where(dock => dock.Entity != null && dock.Entity.PrefabRoot == bag.Entity)
-                .Select(dock => (Position: layout.InverseTransformPoint(dock.transform.position),
-                    Bubble: dock.GetComponentInChildren<DockVisual>(true)?.DockBubble)).ToArray();
+                .Select(dock => (Dock: dock, Position: layout.InverseTransformPoint(dock.transform.position),
+                    Visual: dock.GetComponentInChildren<DockVisual>(true))).ToArray();
             if (slots.Length == 0)
             {
                 edge = Vector3.up * 0.185f;
                 return Quaternion.identity;
             }
 
-            if (slots.Any(slot => slot.Bubble != null)) slots = slots.Where(slot => slot.Bubble != null).ToArray();
+            if (slots.Any(slot => slot.Visual != null)) slots = slots.Where(slot => slot.Visual != null).ToArray();
             float top = slots.Max(slot => slot.Position.y);
             var row = slots.Where(slot => slot.Position.y >= top - 0.06f).ToArray();
             Quaternion inverseLayoutRotation = Quaternion.Inverse(layout.rotation);
@@ -335,10 +424,12 @@ namespace BackpackLocks
             Vector3 up = Vector3.zero;
             foreach (var slot in row)
             {
-                Transform bubble = slot.Bubble != null ? slot.Bubble.transform : null;
-                center += bubble != null ? layout.InverseTransformPoint(bubble.position) : slot.Position;
-                forward += bubble != null ? inverseLayoutRotation * bubble.forward : Vector3.forward;
-                up += bubble != null ? inverseLayoutRotation * bubble.up : Vector3.up;
+                MeshRenderer bubble = slot.Visual != null ? slot.Visual.DockBubble : null;
+                Transform facing = bubble != null && bubble.transform.IsChildOf(slot.Dock.transform)
+                    ? bubble.transform : slot.Dock.transform;
+                center += slot.Position;
+                forward += inverseLayoutRotation * facing.forward;
+                up += inverseLayoutRotation * facing.up;
             }
             center /= row.Length;
             Quaternion rotation = forward.sqrMagnitude > 0.001f && up.sqrMagnitude > 0.001f
@@ -348,12 +439,13 @@ namespace BackpackLocks
             float rim = 0f;
             foreach (var slot in row)
             {
-                MeshFilter mesh = slot.Bubble != null ? slot.Bubble.GetComponent<MeshFilter>() : null;
+                MeshRenderer bubble = slot.Visual != null ? slot.Visual.DockBubble : null;
+                MeshFilter mesh = bubble != null ? bubble.GetComponent<MeshFilter>() : null;
                 float edgeAboveCenter = Vector3.Dot(slot.Position - center, up) + 0.085f;
-                if (mesh != null && mesh.sharedMesh != null)
+                if (mesh != null && mesh.sharedMesh != null && mesh.transform.IsChildOf(slot.Dock.transform))
                 {
                     Bounds bounds = mesh.sharedMesh.bounds;
-                    Matrix4x4 matrix = layout.worldToLocalMatrix * mesh.transform.localToWorldMatrix;
+                    Matrix4x4 matrix = RestingBubbleMatrix(layout, slot.Dock, mesh.transform);
                     edgeAboveCenter = Vector3.Dot(matrix.MultiplyPoint3x4(bounds.center) - center, up) +
                         Mathf.Abs(Vector3.Dot(matrix.MultiplyVector(Vector3.right * bounds.extents.x), up)) +
                         Mathf.Abs(Vector3.Dot(matrix.MultiplyVector(Vector3.up * bounds.extents.y), up)) +
@@ -364,12 +456,31 @@ namespace BackpackLocks
             edge = center + up * rim;
             return rotation;
         }
+
+        private static Matrix4x4 RestingBubbleMatrix(Transform layout, PickupDock dock, Transform bubble)
+        {
+            // Both the dock and its bubble can scale on hover while the bag is being taken off.
+            Transform dockTransform = dock.transform;
+            Matrix4x4 bubbleToDock = Matrix4x4.identity;
+            for (Transform part = bubble; part != dockTransform; part = part.parent)
+            {
+                ScalePulsator pulse = part.GetComponent<ScalePulsator>();
+                Vector3 scale = pulse != null ? pulse.StartSize : part.localScale;
+                bubbleToDock = Matrix4x4.TRS(part.localPosition, part.localRotation, scale) * bubbleToDock;
+            }
+
+            if (dockTransform == layout) return bubbleToDock;
+            ScaleAnimator animator = DockScaleAnimator(dock);
+            Vector3 dockScale = animator != null ? AnimatorStartScale(animator) : dockTransform.localScale;
+            Matrix4x4 restingDock = Matrix4x4.TRS(dockTransform.localPosition, dockTransform.localRotation, dockScale);
+            return layout.worldToLocalMatrix * dockTransform.parent.localToWorldMatrix * restingDock * bubbleToDock;
+        }
     }
 
     [HarmonyPatch]
     internal static class LockGrabHooks
     {
-        [HarmonyPrefix, HarmonyPatch(typeof(Interactor), nameof(Interactor.CheckHold))]
+        [HarmonyPrefix, HarmonyPriority(Priority.First), HarmonyPatch(typeof(Interactor), nameof(Interactor.CheckHold))]
         private static bool Grab(Interactor __instance) => ApplicationManager.IsHeadless || !LockVisual.TryGrab(__instance);
 
         [HarmonyPrefix, HarmonyPatch(typeof(Interactor), nameof(Interactor.CheckRelease))]
@@ -378,12 +489,13 @@ namespace BackpackLocks
         [HarmonyPrefix, HarmonyPatch(typeof(Interactor), "AddOverlap")]
         private static bool AllowOverlapGrab(Interactor __instance) => !LockVisual.IsGrabbingLock(__instance);
 
-        [HarmonyPrefix, HarmonyPatch(typeof(Interactor), nameof(Interactor.GetConfirmationOnInteractable))]
+        [HarmonyPrefix, HarmonyPriority(Priority.First), HarmonyPatch(typeof(Interactor), nameof(Interactor.GetConfirmationOnInteractable))]
         private static bool CheckBeforeInventoryGrab(Interactor __instance) =>
-            ApplicationManager.IsHeadless || !LockVisual.TryGrab(__instance);
+            ApplicationManager.IsHeadless || (!LockVisual.IsGrabbingLock(__instance) &&
+                (!__instance.IsLocal || !LockVisual.IsGrabPressed(__instance) || !LockVisual.TryGrab(__instance)));
 
-        [HarmonyPrefix, HarmonyPatch(typeof(Interactor), nameof(Interactor.StartInteract))]
-        private static bool BlockInventoryDuringLockGrab(Interactor __instance, bool isFromNetwork, bool isForced) =>
-            isFromNetwork || isForced || !LockVisual.IsGrabbingLock(__instance);
+        [HarmonyPrefix, HarmonyPriority(Priority.First), HarmonyPatch(typeof(Interactor), nameof(Interactor.StartInteract))]
+        private static bool BlockInventoryDuringLockGrab(Interactor __instance, bool isFromNetwork) =>
+            isFromNetwork || !LockVisual.IsGrabbingLock(__instance);
     }
 }

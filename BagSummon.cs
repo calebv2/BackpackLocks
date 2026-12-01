@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Alta.Character;
 using Alta.Inventory;
 using Alta.Networking;
@@ -110,9 +111,19 @@ namespace BackpackLocks
     internal sealed class BagSummonChannel : MonoBehaviour
     {
         private const EntityMessageType Message = (EntityMessageType)240;
+        private const EntityMessageType StaffMessage = (EntityMessageType)241;
         private PlayerCharacter character;
         private float nextRequest;
         private bool serverReady;
+        private Player staffRecipient;
+        private float nextStaffUpdate;
+        private bool announcedStaff;
+        private float nextRoleLookup;
+        private float roleExpires;
+        private Task<bool> roleLookup;
+        private bool lastKnownRole;
+
+        internal bool ClientStaffAllowed { get; private set; }
 
         internal static BagSummonChannel Get(PlayerController player) =>
             player != null ? player.GetComponent<BagSummonChannel>() : null;
@@ -125,12 +136,59 @@ namespace BackpackLocks
         {
             character = player;
             character.Entity.MessageHandler.SetHandler(Message, Receive);
+            character.Entity.MessageHandler.SetHandler(StaffMessage, ReceiveStaff);
         }
 
         internal void Announce(Player player)
         {
             if (NetworkSceneManager.IsServer && !NetworkSceneManager.IsLocalTest &&
-                ReferenceEquals(player, character.NetworkPlayer)) Reply(player, SummonResult.Ready);
+                ReferenceEquals(player, character.NetworkPlayer))
+            {
+                staffRecipient = player;
+                Update();
+                Reply(player, SummonResult.Ready);
+            }
+        }
+
+        internal bool ServerStaffAllowed(int account)
+        {
+            if (account <= 0 || BagLock.Account(character?.NetworkPlayer) != account) return false;
+            if (StaffAccess.IsConfiguredStaff(account)) return true;
+            float now = Time.realtimeSinceStartup;
+            if (roleLookup != null && roleLookup.IsCompleted)
+            {
+                lastKnownRole = roleLookup.Status == TaskStatus.RanToCompletion && roleLookup.Result;
+                roleExpires = now + 30f;
+                roleLookup = null;
+            }
+            if (roleLookup == null && now >= nextRoleLookup)
+            {
+                nextRoleLookup = now + 15f;
+                roleLookup = StaffAccess.FetchRole(account);
+            }
+            return lastKnownRole && now < roleExpires;
+        }
+
+        private void Update()
+        {
+            if (staffRecipient == null || !ReferenceEquals(staffRecipient, character.NetworkPlayer) ||
+                Time.realtimeSinceStartup < nextStaffUpdate) return;
+            nextStaffUpdate = Time.realtimeSinceStartup + 2f;
+            bool allowed = ServerStaffAllowed(BagLock.Account(staffRecipient));
+            if (allowed == announcedStaff) return;
+            announcedStaff = allowed;
+            InternalMessage.SendToPlayers(character.Entity, StaffMessage,
+                (_, stream) => stream.SerializeBool(ref allowed), NetworkEntity.SyncChannel, new IPlayer[] { staffRecipient });
+        }
+
+        private void ReceiveStaff(IPlayer _, Stream stream)
+        {
+            if (stream.IsReadingOnRemoteClient() && character.IsLocalPlayer)
+            {
+                bool allowed = false;
+                stream.SerializeBool(ref allowed);
+                ClientStaffAllowed = allowed;
+            }
         }
 
         internal void Request()

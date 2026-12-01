@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
+    <AssemblyName>BackpackLocks</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(QuestReferences)/*.dll" Private="false" />
+    <EmbeddedResource Include="$(QuestIconMesh)" LogicalName="BackpackLocks.QuestSummonIcon.mesh" Condition="'$(QuestIconMesh)' != ''" />
+  </ItemGroup>
+  <Target Name="CheckQuestReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(QuestReferences)/Il2CppRoot.Township.dll')" Text="Set QuestReferences to the Quest IL2CPP wrapper and LemonLoader reference directory." />
+  </Target>
+</Project>

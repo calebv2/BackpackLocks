@@ -9,7 +9,8 @@ namespace BackpackLocks
     {
         private static readonly HashSet<BagLock> PendingRelease = new HashSet<BagLock>();
 
-        internal static bool CanWear(bool locked, int owner, int wearer) => !locked || (owner > 0 && wearer == owner);
+        internal static bool CanWear(bool locked, int owner, int wearer) =>
+            !locked || (owner > 0 && wearer == owner) || StaffAccess.CanBypass(wearer);
 
         internal static bool AllowsDock(Pickup bag, PickupDock dock)
         {

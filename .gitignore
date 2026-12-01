@@ -1,2 +1,4 @@
 *.dll
 *.pdb
+Quest/bin/
+Quest/obj/

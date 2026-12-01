@@ -16,7 +16,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-[assembly: MelonInfo(typeof(BackpackLocks.BackpackLocksMod), "Backpack Locks", "1.1.17", "Caleb")]
+[assembly: MelonInfo(typeof(BackpackLocks.BackpackLocksMod), "Backpack Locks", "1.1.25", "Caleb")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace BackpackLocks
@@ -31,6 +31,7 @@ namespace BackpackLocks
             try
             {
                 SaveRegistration.Register();
+                StaffAccess.Initialize();
                 HarmonyInstance.PatchAll(typeof(BackpackLocksMod).Assembly);
                 Log.Msg("Backpack Locks enabled.");
             }
@@ -160,6 +161,13 @@ namespace BackpackLocks
                 SavableCache.RegisterAdditional(GetComponent<NetworkEntity>(), this);
                 if (bag != null && NetworkSceneManager.IsServer) BagSummon.Track(this);
             }
+            else if (NetworkSceneManager.IsServer) BagSummon.Untrack(this);
+        }
+
+        internal void CompleteSale(int buyer)
+        {
+            Store(buyer, false);
+            sync?.SendToChunks();
         }
 
         internal void CopyFrom(BagLock previous)
@@ -268,7 +276,7 @@ namespace BackpackLocks
             {
                 NetworkEntity root = entity.PrefabRoot != null ? entity.PrefabRoot : entity;
                 var state = root.GetComponent<BagLock>();
-                if (state != null && state.Locked && account != state.Owner) return false;
+                if (state != null && state.Locked && account != state.Owner && !StaffAccess.CanBypass(account)) return false;
                 var craftingPart = root.CommonPickup?.CraftingPart ?? root.GetComponent<CraftingPart>();
                 entity = craftingPart?.ConnectedTo?.Entity ?? root.CommonPickup?.Dock?.Entity ??
                     (root.IsInitialized ? root.ChunkingParent : null);
@@ -342,6 +350,7 @@ namespace BackpackLocks
         [HarmonyPrefix, HarmonyPatch(typeof(Interactable), nameof(Interactable.CheckInteractAllowedAndReplace))]
         private static bool Check(Interactable __instance, Interactor interactor, ref bool __result)
         {
+            if (!NetworkSceneManager.IsServer && interactor != null && !interactor.IsLocal) return true;
             if (AccessRules.AllowsInteraction(__instance, BagLock.Account(interactor))) return true;
             __result = false;
             return false;

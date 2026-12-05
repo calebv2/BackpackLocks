@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 using BackpackLocks;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(BackpackLocksMod), "Backpack Locks", "1.1.25", "Caleb", null)]
+[assembly: MelonInfo(typeof(BackpackLocksMod), "Backpack Locks", "1.1.26", "Caleb", null)]
 
 [assembly: AssemblyVersion("0.0.0.0")]
 

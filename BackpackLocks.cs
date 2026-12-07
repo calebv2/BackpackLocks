@@ -16,7 +16,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-[assembly: MelonInfo(typeof(BackpackLocks.BackpackLocksMod), "Backpack Locks", "1.1.26", "Caleb")]
+[assembly: MelonInfo(typeof(BackpackLocks.BackpackLocksMod), "Backpack Locks", "1.1.27", "Caleb")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace BackpackLocks
@@ -124,6 +124,7 @@ namespace BackpackLocks
             {
                 if (Owner > 0) BagSummon.Track(this);
                 CheckWearer(bag.Dock);
+                EquipmentLocks.CheckNet(this, bag.Dock);
                 Ready = true;
             }
             else
@@ -137,16 +138,26 @@ namespace BackpackLocks
             if (!NetworkSceneManager.IsServer || bag == null || dock == null || !dock.IsOwnedByPlayer ||
                 !(dock.PlayerController is PlayerCharacter wearer)) return;
 
+            bool worn = (wearer.BackDocks != null && wearer.BackDocks.Contains(dock)) ||
+                (IsSatchel(bag) && wearer.BeltDocks != null && wearer.BeltDocks.Contains(dock));
+            int account = Account(wearer.NetworkPlayer);
             if (Owner > 0)
             {
-                if (bag.Dock == dock) EquipmentLocks.CheckExisting(this, wearer);
+                if (bag.Dock != dock) return;
+                // An unlocked bag worn by another player becomes theirs. A locked bag
+                // is only worn by its owner or staff, and staff do not take it over.
+                if (worn && !Locked && account > 0 && account != Owner)
+                {
+                    BackpackLocksMod.Log.Msg($"BACKPACK_OWNER_CHANGED bag={bag.Entity?.Identifier} from={Owner} to={account}");
+                    Store(account, true);
+                    Ready = true;
+                    sync?.SendToChunks();
+                    return;
+                }
+                EquipmentLocks.CheckExisting(this, wearer);
                 return;
             }
-            if (!((wearer.BackDocks != null && wearer.BackDocks.Contains(dock)) ||
-                (IsSatchel(bag) && wearer.BeltDocks != null && wearer.BeltDocks.Contains(dock)))) return;
-
-            int account = Account(wearer.NetworkPlayer);
-            if (account <= 0) return;
+            if (!worn || account <= 0) return;
             Store(account, true);
             Ready = true;
             sync?.SendToChunks();
@@ -159,7 +170,11 @@ namespace BackpackLocks
             if (owner > 0)
             {
                 SavableCache.RegisterAdditional(GetComponent<NetworkEntity>(), this);
-                if (bag != null && NetworkSceneManager.IsServer) BagSummon.Track(this);
+                if (bag != null && NetworkSceneManager.IsServer)
+                {
+                    BagSummon.Track(this);
+                    EquipmentLocks.CheckNet(this, bag.Dock);
+                }
             }
             else if (NetworkSceneManager.IsServer) BagSummon.Untrack(this);
         }
@@ -232,15 +247,26 @@ namespace BackpackLocks
                 !wearer.IsAlive || wearer.IsDowned || wearer.IsSpirit || !ReferenceEquals(wearer.NetworkPlayer, player) ||
                 bag == null || Time.realtimeSinceStartup < nextToggle) return;
             int account = Account(player);
-            if (account <= 0 || (Owner > 0 && Owner != account)) return;
+            if (account <= 0) return;
+            // Staff may lock or unlock any player's bag. The bag keeps its owner.
+            bool staff = Owner > 0 && Owner != account && StaffAccess.CanBypass(account);
+            if (Owner > 0 && Owner != account && !staff) return;
             bool held = bag.Interactors.Any(hand => hand != null && hand.Controller?.PlayerController == wearer);
             if (Owner == 0 && !held) return;
             if (!held && (bag.IsInteractedWith || (bag.IsDocked && !IsWornSatchel(bag, wearer)) ||
                 (!HandNearBag(wearer.LeftController) && !HandNearBag(wearer.RightController)))) return;
-            if (Owner == account && Locked == locked) return;
+            if ((Owner == account || staff) && Locked == locked) return;
 
             nextToggle = Time.realtimeSinceStartup + 0.25f;
-            Store(account, Owner == 0 || locked);
+            if (staff)
+            {
+                BackpackLocksMod.Log.Msg($"BACKPACK_STAFF_TOGGLE bag={bag.Entity?.Identifier} owner={Owner} staff={account} locked={locked}");
+                Store(Owner, locked);
+            }
+            else
+            {
+                Store(account, Owner == 0 || locked);
+            }
             sync.SendToChunks();
         }
 
@@ -316,7 +342,11 @@ namespace BackpackLocks
         [HarmonyPostfix, HarmonyPatch(typeof(Pickup), "OnDocked")]
         private static void AfterDock(Pickup __instance, PickupDock dock)
         {
-            if (NetworkSceneManager.IsServer) __instance.GetComponent<BagLock>()?.CheckWearer(dock);
+            if (!NetworkSceneManager.IsServer) return;
+            var state = __instance.GetComponent<BagLock>();
+            if (state == null) return;
+            state.CheckWearer(dock);
+            EquipmentLocks.CheckNet(state, dock);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(PickupDock), "UpdatePlayerOwnership")]

@@ -108,7 +108,8 @@ namespace BackpackLocks
         {
             int account = BagLock.Account(player.NetworkPlayer);
             return bag != null && state.Ready && player.IsAlive && !player.IsDowned && !player.IsSpirit && account > 0 &&
-                (state.Owner == 0 ? HoldingBag(player) : state.Owner == account && (!bag.IsInteractedWith || HoldingBag(player))) &&
+                (state.Owner == 0 ? HoldingBag(player) :
+                    (state.Owner == account || StaffAccess.CanBypass(account)) && (!bag.IsInteractedWith || HoldingBag(player))) &&
                 (!bag.IsDocked || BagLock.IsWornSatchel(bag, player));
         }
 

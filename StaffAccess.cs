@@ -36,6 +36,16 @@ namespace BackpackLocks
                 var server = ServerHandler.Current?.ServerInfo;
                 if (server == null) return false;
                 if (server.OwnerType == ServerOwnerType.Individual && server.OwnerIdentifier == account) return true;
+                // The same permission the game uses for server console access.
+                try
+                {
+                    if (await ApiAccess.ApiClient.ServerClient.HasPermissionsInServer(server.Identifier, account,
+                        new[] { GroupPermissions.Console })) return true;
+                }
+                catch (Exception)
+                {
+                    // Fall through to the group role check.
+                }
                 int group = server.GroupIdentifier ?? (server.OwnerType == ServerOwnerType.Group ? server.OwnerIdentifier : 0);
                 if (group <= 0) return false;
                 var api = ApiAccess.ApiClient.LowLevel;

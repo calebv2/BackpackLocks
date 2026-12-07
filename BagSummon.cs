@@ -122,6 +122,7 @@ namespace BackpackLocks
         private float roleExpires;
         private Task<bool> roleLookup;
         private bool lastKnownRole;
+        private bool loggedRole;
 
         internal bool ClientStaffAllowed { get; private set; }
 
@@ -157,7 +158,13 @@ namespace BackpackLocks
             float now = Time.realtimeSinceStartup;
             if (roleLookup != null && roleLookup.IsCompleted)
             {
-                lastKnownRole = roleLookup.Status == TaskStatus.RanToCompletion && roleLookup.Result;
+                bool role = roleLookup.Status == TaskStatus.RanToCompletion && roleLookup.Result;
+                if (!loggedRole || role != lastKnownRole)
+                {
+                    loggedRole = true;
+                    BackpackLocksMod.Log.Msg($"BACKPACK_STAFF_LOOKUP account={account} staff={role} status={roleLookup.Status}");
+                }
+                lastKnownRole = role;
                 roleExpires = now + 30f;
                 roleLookup = null;
             }
@@ -177,6 +184,7 @@ namespace BackpackLocks
             bool allowed = ServerStaffAllowed(BagLock.Account(staffRecipient));
             if (allowed == announcedStaff) return;
             announcedStaff = allowed;
+            BackpackLocksMod.Log.Msg($"BACKPACK_STAFF account={BagLock.Account(staffRecipient)} allowed={allowed}");
             InternalMessage.SendToPlayers(character.Entity, StaffMessage,
                 (_, stream) => stream.SerializeBool(ref allowed), NetworkEntity.SyncChannel, new IPlayer[] { staffRecipient });
         }
